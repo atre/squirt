@@ -74,7 +74,10 @@ With `--level`/`--grep` the first line reads `2/14 signatures · 314/8,412 lines
    JSON (`errorType`/`errorMessage`/`FunctionError`/`stackTrace`, embedded
    mid-line or standalone) also count as ERROR when nothing else gives them a
    level. `LogResult` (Lambda `--log-type Tail`) is base64-decoded and its
-   lines re-clustered with a `[LogResult]` template prefix.
+   lines re-clustered with a `[LogResult]` template prefix. With `--decode-b64`
+   the same decoding applies to any ≥64-char base64 run in any field. A line
+   ≥ 2000 chars that is not a JSON object is first re-split on literal `\n`
+   and on CloudWatch record prefixes, and the header counts the split lines.
 2. Mask variables — uuids, urls, emails, quoted strings, paths, ips, hex ids,
    sha256/base64 blobs, mid-message timestamps, `key=value` (logfmt) values,
    numbers — so lines that differ only in data collapse into one template.
@@ -98,6 +101,7 @@ With `--level`/`--grep` the first line reads `2/14 signatures · 314/8,412 lines
 | `--json` | machine-readable output |
 | `--top <n>` | max signatures shown (default 20) |
 | `--level <lvl>` | minimum severity: `error`, `warn`, `other`, `info`, `debug` |
+| `--decode-b64` | decode base64 runs in any field (Lambda tails from `aws logs --output text`) and cluster the decoded lines under `[LogResult]` |
 | `--grep <re>` | only signatures whose template or sample matches |
 | `--sample <n>` | keep up to n distinct samples for ERROR signatures |
 | `--tokens <n>` | budget mode: drop non-error samples, then shrink `--top`, until the digest fits ~n tokens (chars/4) |

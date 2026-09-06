@@ -67,4 +67,6 @@ export interface ClusterOptions {
   showLimit?: number;
   /** Max cause lines kept per signature (default 1, clamped 1..20). */
   causes?: number;
+  /** Decode ≥64-char base64 runs found in any field and re-cluster the decoded lines under a `[LogResult]` prefix (opt-in). */
+  decodeB64?: boolean;
 }

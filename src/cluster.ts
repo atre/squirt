@@ -31,6 +31,14 @@ const TABLE_ROW = /^\s*\|.+\|\s*$/;
 // base64 in a `LogResult` field — pure JSON or an `--output text`
 // tab-separated line alike.
 const LOG_RESULT_RE = /"LogResult"\s*:\s*"([A-Za-z0-9+/=]+)"/;
+const B64_RUN = /(?<![\w+/=])[A-Za-z0-9+/]{64,}={0,2}(?![\w+/=])/g;
+const PRINTABLE = /^[\x20-\x7e\t\r\n]*$/;
+
+// A whole `aws logs … --output text` response can arrive as ONE line with the
+// records glued by literal "\n" (two chars) or by their CloudWatch prefix.
+const RESPLIT_MIN = 2000;
+const RESPLIT_ESC = /\\n/;
+const CW_RECORD = /(?=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\t[0-9a-f-]{36}\t)/;
 
 // Hard per-line cap: base64 dumps / minified stacks stay linear through masking.
 const MAX_LINE = 4000;
@@ -304,6 +312,20 @@ function mergeNear(signatures: Signature[]): Signature[] {
   return signatures.filter((s) => !removed.has(s));
 }
 
+/** Re-split a glued multi-record line into records before it is counted. */
+async function* resplit(
+  lines: Iterable<string | TaggedLine> | AsyncIterable<string | TaggedLine>,
+): AsyncIterable<string | TaggedLine> {
+  for await (const line of lines) {
+    const text = typeof line === 'string' ? line : line.text;
+    const t = text.trimEnd();
+    if (t.length < RESPLIT_MIN || (t[0] === '{' && t.endsWith('}'))) { yield line; continue; }
+    const parts = t.split(CW_RECORD).flatMap((p) => p.split(RESPLIT_ESC)).filter((p) => p.trim());
+    if (parts.length < 2) { yield line; continue; }
+    for (const p of parts) yield typeof line === 'string' ? p : { text: p, source: line.source };
+  }
+}
+
 export async function cluster(
   lines: Iterable<string | TaggedLine> | AsyncIterable<string | TaggedLine>,
   opts: ClusterOptions = {},
@@ -344,12 +366,18 @@ export async function cluster(
   };
 
   function handleRecord(raw: string, source: string | undefined, prefix?: string): void {
+    const recluster = (decoded: string): void => {
+      for (const dLine of decoded.split(/\r?\n/)) {
+        if (dLine.trim()) handleRecord(dLine, source, '[LogResult] ');
+      }
+    };
     if (!prefix) {
       const lr = LOG_RESULT_RE.exec(raw);
-      if (lr) {
-        const decoded = Buffer.from(lr[1], 'base64').toString('utf8');
-        for (const dLine of decoded.split(/\r?\n/)) {
-          if (dLine.trim()) handleRecord(dLine, source, '[LogResult] ');
+      if (lr) recluster(Buffer.from(lr[1], 'base64').toString('utf8'));
+      else if (opts.decodeB64) {
+        for (const m of raw.matchAll(B64_RUN)) {
+          const decoded = Buffer.from(m[0], 'base64').toString('utf8');
+          if (decoded && PRINTABLE.test(decoded)) recluster(decoded);
         }
       }
     }
@@ -415,7 +443,7 @@ export async function cluster(
   let jsonBuf: { raw: string; source: string | undefined }[] | undefined;
   let jsonDepth = 0;
 
-  for await (const line of lines) {
+  for await (const line of resplit(lines)) {
     const tagged = typeof line === 'string' ? { text: line } : line;
     let raw = tagged.text.trimEnd().replace(ANSI_SGR, '');
     if (!raw.trim()) continue;

@@ -32,6 +32,8 @@ Triage flow:
    (usage errors exit 2).
 5. Human reading? `--wide` unclips samples (2000 chars); `--no-sample` drops the ↳ line;
    `--show <id> --limit <n>` caps the raw-line dump (default 20).
+6. Lambda / `aws logs --output text`? `--decode-b64` decodes base64 tails in any field;
+   glued single-line responses are re-split automatically.
 
 ## Reading the digest
 

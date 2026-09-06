@@ -49,6 +49,7 @@ function clusterOpts(flags: Flags): ClusterOptions {
     samples: flags.sample,
     wide: flags.wide,
     fuzzy: flags.fuzzy,
+    decodeB64: flags.decodeB64,
     show: flags.show,
     showLimit: flags.limit,
     causes: flags.causes,

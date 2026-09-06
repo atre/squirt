@@ -34,6 +34,7 @@ export interface Flags {
   wide: boolean;
   noSample: boolean;
   fuzzy: boolean;
+  decodeB64: boolean;
   show?: string;
   limit: number;
   causes: number;
@@ -75,6 +76,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     wide: false,
     noSample: false,
     fuzzy: false,
+    decodeB64: false,
     limit: 20,
     causes: 1,
     brief: false,
@@ -101,6 +103,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     else if (a === '--wide') flags.wide = true;
     else if (a === '--no-sample') flags.noSample = true;
     else if (a === '--fuzzy') flags.fuzzy = true;
+    else if (a === '--decode-b64') flags.decodeB64 = true;
     else if (a === '--show') flags.show = args[++i];
     else if (a === '--limit') flags.limit = intFlag('--limit', args[++i]);
     else if (a === '--causes') flags.causes = Math.min(20, Math.max(1, intFlag('--causes', args[++i])));
@@ -160,6 +163,7 @@ Flags:
   --wide          longer sample lines (2000 chars instead of 300)
   --no-sample     drop the ↳ sample line (⤷ detail still shows)
   --fuzzy         merge near-duplicate templates (≤2 tokens differ)
+  --decode-b64    decode base64 runs in any field (Lambda tails) and cluster the decoded lines
   --show <id>     dump raw lines behind one signature id (see --limit)
   --limit <n>     max raw lines for --show (default 20)
   --causes <n>    keep up to n cause lines per signature (default 1)
