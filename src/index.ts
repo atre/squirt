@@ -60,6 +60,25 @@ const noStdin = (files: string[]): boolean => files.length === 0 && Boolean(proc
 
 class UsageError extends Error {}
 
+// Markdown-table passthrough: a digest of a table collapses per-row values into
+// placeholders, so small tabular input is printed unchanged instead. Raw lines are
+// kept only up to this cap — past it the buffer is dropped (never buffer the
+// firehose) and the warned digest ships as before.
+const PASSTHROUGH_MAX = 500;
+
+async function* tee(
+  input: AsyncIterable<string | TaggedLine>,
+  raw: { lines: string[] | null },
+): AsyncIterable<string | TaggedLine> {
+  for await (const line of input) {
+    if (raw.lines) {
+      if (raw.lines.length < PASSTHROUGH_MAX) raw.lines.push(typeof line === 'string' ? line : line.text);
+      else raw.lines = null;
+    }
+    yield line;
+  }
+}
+
 async function main(): Promise<void> {
   let parsed: ReturnType<typeof parseArgs>;
   try {
@@ -127,7 +146,16 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         return;
       }
-      return print(await digest(readLines(files, flags.merge)));
+      const raw: { lines: string[] | null } = { lines: [] };
+      const result = await digest(tee(readLines(files, flags.merge), raw));
+      if (raw.lines && result.warning?.includes('markdown table') && !flags.json && !flags.brief && !flags.show) {
+        console.error('squirt: markdown table detected — passthrough');
+        const body = raw.lines.join('\n');
+        console.log(flags.format ? `\`\`\`text\n${body}\n\`\`\`` : body);
+        if (flags.failOn && shouldFail(result, parseLevel(flags.failOn))) process.exitCode = 1;
+        return;
+      }
+      return print(result);
     }
 
     case 'k8s':

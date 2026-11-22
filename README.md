@@ -93,6 +93,12 @@ With `--level`/`--grep` the first line reads `2/14 signatures · 314/8,412 lines
 6. Sort by severity, then count. Each signature gets a stable 4-hex-char id
    (`squirt --show <id>` drills into the raw lines). `--json` for machine
    consumption.
+7. Input that looks like a markdown table (≥ 5 lines, ≥ 30 % `| … |` rows)
+   and is at most 500 lines is printed unchanged by `squirt` / `squirt
+   digest`, with `squirt: markdown table detected — passthrough` on stderr —
+   a digest would collapse the per-row values. `--json`, `--brief`,
+   `--show`, larger inputs and the `k8s`/`docker`/`journal`/`snap`/`diff`
+   commands keep the digest with its `⚠` warning.
 
 ## Flags
 
