@@ -1,6 +1,6 @@
 ---
 name: squirt
-description: Compress raw logs into a compact signature digest before reading them. Use whenever log output (kubectl/docker/journalctl/files/CI) would exceed ~200 lines — pipe it through `squirt` instead of reading raw lines into context.
+description: Compress raw logs into a compact signature digest before reading them. Use whenever log output (kubectl/docker/journalctl/files/CI) would exceed ~200 lines — pipe it through `squirt` instead of reading raw lines into context. SKIP for short output you can read directly, when one exact raw line matters (a single stack trace), and for "is anything down" (pulse).
 ---
 
 # squirt — keep raw logs out of context
