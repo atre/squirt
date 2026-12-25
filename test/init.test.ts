@@ -22,7 +22,7 @@ test('cmdInit: --print writes nothing to disk', async () => {
 
 test('guardStats counts guard.log entries at or after a cutoff', () => {
   const log = '2026-08-15T10:00:00Z pre-bash rewritten\n2026-08-01T10:00:00Z pre-bash blocked\n';
-  assert.deepEqual(guardStats(log, Date.parse('2026-08-10T00:00:00Z')), { total: 1, rewritten: 1, blocked: 0 });
+  assert.deepEqual(guardStats(log, Date.parse('2026-08-10T00:00:00Z')), { total: 0, rewritten: 0, blocked: 0, unsplit: 1 });
   assert.equal(guardStats('', Date.parse('2026-08-10T00:00:00Z')).total, 0);
 });
 
@@ -33,7 +33,7 @@ test('guardStats parses tally guard.log format, pre-bash lines only', () => {
     '2026-08-22T10:00:00.000Z pre-bash rewritten\n' +
     '2026-08-22T10:01:00.000Z pre-bash blocked\n' +
     '2026-08-22T10:02:00.000Z pre-read rewritten\n';
-  assert.deepEqual(guardStats(log, 0), { total: 2, rewritten: 1, blocked: 1 });
+  assert.deepEqual(guardStats(log, 0), { total: 0, rewritten: 0, blocked: 0, unsplit: 2 });
 });
 
 test('cmdInit installs the squirt skill, never a guard hook or settings edit', async () => {

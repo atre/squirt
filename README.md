@@ -78,15 +78,25 @@ With `--level`/`--grep` the first line reads `2/14 signatures · 314/8,412 lines
    the same decoding applies to any ≥64-char base64 run in any field. A line
    ≥ 2000 chars that is not a JSON object is first re-split on literal `\n`
    and on CloudWatch record prefixes, and the header counts the split lines.
+   A JSON object behind a short timestamp prefix (`<epoch>\t{…}`, `<ISO ts> {…}`)
+   is parsed like a bare one, and several objects glued by tabs on one line
+   are split into records (`aws logs … --output text`).
 2. Mask variables — uuids, urls, emails, quoted strings, paths, ips, hex ids,
    sha256/base64 blobs, mid-message timestamps, `key=value` (logfmt) values,
    numbers — so lines that differ only in data collapse into one template.
-   ANSI colour and kubectl `--prefix` pod tags are stripped first.
+   Diagnostic codes — 1–2 capital letters plus 2–4 digits as a whole word
+   (`W3005`, `E501`, `TS2345`) — keep their digits: the rule id is the content.
+   ANSI colour (also in `^[[31m` caret notation), kubectl `--prefix` pod tags
+   and the GitHub Actions `<job>\t<step>\t` prefix (`gh run view --log`) are
+   stripped first; the job name tags the sample like a pod name does.
 3. Pretty-printed multi-line JSON objects are buffered and parsed as one
    record; logfmt lines (`level=info msg="…" dur=12ms`) lift `level`/`ts` out
    the same way JSON lines do.
 4. Fold stack-trace continuation lines into the signature above them; the
-   first `Caused by:` / `FooError:` line is surfaced as `⤷` detail.
+   first `Caused by:` / `FooError:` line is surfaced as `⤷` detail. A Python
+   traceback (also behind `--timestamps`) under an ERROR/WARN line becomes that line's cause; with no such
+   line its exception line is the signature (ERROR), and in a chained
+   traceback the first exception is the `⤷` detail of the last one.
 5. Bucket timestamps into a sparkline (10 buckets over the whole input:
    right-edge spike = "started recently", flat = "always there"). A single
    ERROR in the last 5% of the stream is bubbled above high-count noise.
@@ -99,6 +109,14 @@ With `--level`/`--grep` the first line reads `2/14 signatures · 314/8,412 lines
    a digest would collapse the per-row values. `--json`, `--brief`,
    `--show`, larger inputs and the `k8s`/`docker`/`journal`/`snap`/`diff`
    commands keep the digest with its `⚠` warning.
+8. Plain text with no log features — no timestamp, no level, nothing folded —
+   where at least 80 % of the lines are distinct (a result table, a short
+   note), at most 500 lines and 8,000 characters, is printed unchanged the same way, with
+   `squirt: not log-shaped (N lines, nothing to compress) — passthrough` on
+   stderr: its digest would be larger than the input. Only the bare call does
+   this — `--json`, `--brief`, `--show`, `--level`, `--grep`, `--top`,
+   `--tokens`, `--mask`, `--fuzzy`, `--sample`, `--causes`, `--wide`,
+   `--no-sample` and `--decode-b64` keep the digest.
 
 ## Flags
 
@@ -163,8 +181,10 @@ The PreToolUse guard that rewrites raw `kubectl logs` / `docker logs` /
 `tally hooks --install --global`. `squirt init --claude [--global] [--print]`
 installs the squirt skill into `.claude/skills/squirt/` so agents reach for
 squirt automatically. `squirt guard-stats [--since 7d]` reads tally's
-`~/.tally/guard.log` (`<ts> <hook> <blocked|rewritten>`, `pre-bash` lines
-only) and prints how many log dumps were prevented.
+`~/.tally/guard.log` (`<ts> <hook> <blocked|rewritten>`) and prints how many
+log dumps were prevented: `pre-bash/squirt` lines only. Bare `pre-bash` lines
+(tally's older shared name for log-dump rewrites and `sed -i` fixes alike)
+are reported apart as `(+N older pre-bash events, kind unknown)`.
 
 ## Library
 

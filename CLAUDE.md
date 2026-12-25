@@ -34,7 +34,10 @@ AI-session context — the digest IS the product; guard its compactness.
 ## Rules
 - NO runtime npm dependencies
 - Default text output must stay a digest — ~top 20 signatures, never raw lines
-  beyond the one `↳ sample` per signature
+  beyond the one `↳ sample` per signature. Two bounded exceptions print the
+  input unchanged (≤ 500 lines, bare call only, one notice on stderr): a
+  markdown table, and non-log text that does not compress (also ≤ 8,000
+  characters; `src/index.ts`, `digest` case). Do not add a third without an owner decision.
 - New mask rules: append in specificity order, add a case to the mask test
 - Roadmap lives in PLAN.md — check it before proposing features
 

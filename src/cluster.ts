@@ -19,9 +19,41 @@ const LEVEL_PREFIX =
 const CONTINUATION = /^(\s+\S|at |Caused by|Traceback|\.\.\.|File ")/;
 // The folded line worth surfacing: the root cause, not the frame list.
 const DETAIL = /^\s*(Caused by:|\[cause\]:?|[\w.]*(Error|Exception):)/;
-const ANSI_SGR = /\x1b\[[0-9;]*m/g;
+// Real ESC sequences, and the caret notation (`^[[31m`) some CI steps print literally.
+const ANSI_SGR = /(?:\x1b|\^\[)\[[0-9;]*m/g;
 // kubectl logs --prefix: "[pod/api-7f9/app] msg" (also "[pod/api-7f9] msg").
 const POD_PREFIX = /^\[pod\/([^\/\]\s]+)(?:\/[^\]\s]+)?\]\s+/;
+// `gh run view --log` / `--log-failed`: "<job>\t<step>\t<ISO timestamp> msg".
+// Only the two name fields (and the byte-order mark gh leaves on a step's first
+// line) are stripped — the timestamp stays for TS_PREFIX. The timestamp must have
+// the Actions form (fractional seconds, `Z`, then a space): other tab-separated
+// output with a time in column 3 keeps its columns.
+const GHA_PREFIX = /^([^\t]+)\t[^\t]+\t\uFEFF?(?=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z(?: |$))/;
+// A short timestamp-ish prefix in front of a JSON object ("<epoch>\t{…}",
+// "<ISO ts> {…}") — `aws logs … --query 'events[].[timestamp,message]' --output text`.
+const JSON_PREFIX = /^[\d\sT:.,Z+-]{1,40}(?=\{")/;
+// Several JSON objects glued by a raw tab on one line (`--query 'events[].message'
+// --output text`). A raw tab cannot occur inside a JSON string, so this is always a boundary.
+const JSON_TAB = /(?<=\})\t(?=\{")/;
+// Python tracebacks: the header, the two chain sentences, the SQLAlchemy trailer,
+// and an exception line outside a traceback ("pkg.SomeError: msg").
+const PY_TRACEBACK = /^Traceback \(most recent call last\):/;
+const PY_CHAIN = /^(?:The above exception was the direct cause of the following exception:|During handling of the above exception, another exception occurred:)/;
+const PY_TRAILER = /^\(Background on this error at: /;
+// A class name (last dotted segment capitalised) ending in Error/Exception, alone or
+// followed by a message — not a key/value line such as "lastError: null".
+const PY_EXC = /^(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception)(?::\s(?!(?:null|true|false|-?[\d.]+)\s*$)|$)/;
+// The line that ends a traceback, alone or followed by ": msg". Python prints the
+// module path for every class outside builtins and __main__, so the name is either
+// dotted (django.http.response.Http404, main.<locals>.ConfigError, binascii.Error)
+// or a bare class with a builtin ending (StopIteration, KeyboardInterrupt), or a
+// bare CamelCase class from the script itself with a message ("QuotaExceeded: …")
+// — never an ordinary word such as "Done" or "Result: ok".
+const PY_EXC_LINE =
+  /^(?:(?:(?:[A-Za-z_]\w*\.|<locals>\.)+[A-Za-z_]\w*|[A-Z]\w*(?:Error|Exception|Exit|Interrupt|Iteration|Warning))(?::\s|:$|$)|[A-Z][a-z0-9]+[A-Z]\w*:\s)/;
+// A leading timestamp and ONE separating space (kubectl/docker --timestamps, Python
+// logging) — unlike TS_PREFIX it keeps the indentation that marks a traceback frame.
+const PY_TS = /^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]? ?/;
 // logfmt key=value token: bare word or a quoted string (escapes allowed).
 const KV_RE = /(\w[\w.-]*)=("(?:[^"\\]|\\.)*"|\S+)/;
 // Markdown table row: starts with `|`, ends with `|`, non-empty between —
@@ -165,7 +197,8 @@ function parseJson(raw: string): Parsed | undefined {
   else if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
     // seconds vs milliseconds epoch
     const ms = rawTs < 1e11 ? rawTs * 1000 : rawTs;
-    ts = new Date(ms).toISOString();
+    // Date range is ±8.64e15 ms; past it toISOString() throws and would abort the digest.
+    if (Math.abs(ms) <= 8.64e15) ts = new Date(ms).toISOString();
   }
 
   const msg = pick(o, ['msg', 'message', 'event', 'log']);
@@ -235,7 +268,7 @@ function parseText(raw: string): Parsed {
 
   let message = rest;
   if (level === 'OTHER') {
-    if (FAILURE_SHAPES.some((re) => re.test(rest))) {
+    if (FAILURE_SHAPES.some((re) => re.test(rest)) || PY_EXC.test(rest)) {
       level = 'ERROR';
     } else {
       const braceIdx = rest.indexOf('{');
@@ -319,7 +352,23 @@ async function* resplit(
   for await (const line of lines) {
     const text = typeof line === 'string' ? line : line.text;
     const t = text.trimEnd();
+    if (t.startsWith('{"') && JSON_TAB.test(t)) {
+      for (const p of t.split(JSON_TAB)) yield typeof line === 'string' ? p : { text: p, source: line.source };
+      continue;
+    }
     if (t.length < RESPLIT_MIN || (t[0] === '{' && t.endsWith('}'))) { yield line; continue; }
+    // One prefixed JSON object ("<epoch>\t{…}") stays whole — but only when the rest
+    // really is one object: glued "<ts> {…}\\n<ts> {…}" records also start with "{" and end with "}".
+    const body = t.replace(JSON_PREFIX, '');
+    if (body !== t && body[0] === '{' && body.endsWith('}')) {
+      let whole = true;
+      try {
+        JSON.parse(body);
+      } catch {
+        whole = false;
+      }
+      if (whole) { yield line; continue; }
+    }
     const parts = t.split(CW_RECORD).flatMap((p) => p.split(RESPLIT_ESC)).filter((p) => p.trim());
     if (parts.length < 2) { yield line; continue; }
     for (const p of parts) yield typeof line === 'string' ? p : { text: p, source: line.source };
@@ -343,6 +392,17 @@ export async function cluster(
   let tableRows = 0;
   let last: Signature | undefined;
   let lastWasJson = false;
+  // Python traceback state: inTb = between the header and its exception line;
+  // tbHost = the ERROR/WARN record the traceback hangs off (logger.exception);
+  // pyPending = an exception line held back until we know whether a chained
+  // traceback follows (then it becomes a cause of the later exception).
+  let inTb = false;
+  let tbHost: Signature | undefined;
+  // tbSpent = a host that already took its exception: a further traceback with no
+  // "direct cause"/"during handling" line in between is unrelated and stands alone.
+  let tbSpent: Signature | undefined;
+  let pyChain = false;
+  let pyPending: { raw: string; body: string; source: string | undefined; prefix: string | undefined; causes: string[] } | undefined;
   let time: TimeRange | undefined;
   let firstTs: { ts: string; t: number } | undefined;
   let lastTs: { ts: string; t: number } | undefined;
@@ -365,6 +425,21 @@ export async function cluster(
     return idx;
   };
 
+  const addCause = (sig: Signature, line: string): void => {
+    const cause = line.trim().slice(0, 200);
+    sig.causes ??= [];
+    if (sig.causes.length < causeCap && !sig.causes.includes(cause)) sig.causes.push(cause);
+    sig.detail = sig.causes[0];
+  };
+
+  const flushPending = (): void => {
+    if (!pyPending) return;
+    const p = pyPending;
+    pyPending = undefined;
+    pyChain = false;
+    ingest(p.raw, p.source, p.prefix, p.causes);
+  };
+
   function handleRecord(raw: string, source: string | undefined, prefix?: string): void {
     const recluster = (decoded: string): void => {
       for (const dLine of decoded.split(/\r?\n/)) {
@@ -383,21 +458,90 @@ export async function cluster(
     }
     // JSON-lines never emit stack-trace continuations; an indented line after a
     // JSON record is a new (pretty-printed) record, not a fold target.
-    if (last && !lastWasJson && CONTINUATION.test(raw)) {
+    // Traceback lines are recognised behind a timestamp too; `body` keeps the indentation.
+    const body = raw.replace(PY_TS, '');
+    // A blank line inside a traceback block (behind a timestamp it is the timestamp alone).
+    if (body === '' && (inTb || pyPending || tbHost)) {
       folded++;
-      if (DETAIL.test(raw)) {
-        const cause = raw.trim().slice(0, 200);
-        last.causes ??= [];
-        if (last.causes.length < causeCap && !last.causes.includes(cause)) last.causes.push(cause);
-        last.detail = last.causes[0];
+      return;
+    }
+    if (PY_TRACEBACK.test(body)) {
+      folded++;
+      inTb = true;
+      if (!pyPending) {
+        const host = last && !lastWasJson && SEVERITY[last.level] <= SEVERITY.WARN ? last : undefined;
+        tbHost = host !== tbSpent ? host : undefined;
       }
       return;
     }
+    if (pyPending && PY_CHAIN.test(body)) {
+      folded++;
+      pyChain = true;
+      return;
+    }
+    if (tbHost && !inTb && PY_CHAIN.test(body)) {
+      folded++;
+      tbSpent = undefined;
+      return;
+    }
+    if (inTb) {
+      if (/^\s/.test(body)) {
+        folded++;
+        return;
+      }
+      inTb = false;
+      // First unindented line after the frames: the exception itself — when it looks
+      // like one. A traceback cut short (Lambda prints none) must not take the next
+      // ordinary record with it; that line falls through to normal handling.
+      if (PY_EXC_LINE.test(body)) {
+        if (tbHost) {
+          folded++;
+          addCause(tbHost, body);
+          tbSpent = tbHost;
+          return;
+        }
+        if (pyPending && pyChain) {
+          folded++;
+          pyPending = { raw, body, source, prefix, causes: [...pyPending.causes, pyPending.body] };
+          pyChain = false;
+        } else {
+          flushPending();
+          pyPending = { raw, body, source, prefix, causes: [] };
+        }
+        return;
+      }
+    }
+    if ((pyPending || tbHost) && PY_TRAILER.test(body)) {
+      folded++;
+      return;
+    }
+    flushPending();
+    tbHost = undefined;
+    tbSpent = undefined;
 
-    const json = parseJson(raw);
+    if (last && !lastWasJson && CONTINUATION.test(raw)) {
+      folded++;
+      if (DETAIL.test(raw)) addCause(last, raw);
+      return;
+    }
+    ingest(raw, source, prefix);
+  }
+
+  function ingest(raw: string, source: string | undefined, prefix?: string, pyCauses?: string[]): void {
+    let json = parseJson(raw);
+    if (!json) {
+      const pre = JSON_PREFIX.exec(raw);
+      if (pre) {
+        json = parseJson(raw.slice(pre[0].length));
+        if (json && !json.ts) json.ts = TS_PREFIX.exec(pre[0])?.[1];
+      }
+    }
     const logfmt = json ? undefined : parseLogfmt(raw);
     lastWasJson = json !== undefined;
-    const { ts, level, message } = json ?? logfmt ?? parseText(raw);
+    const parsed = json ?? logfmt ?? parseText(raw);
+    const { ts, message } = parsed;
+    // An exception line that ended a traceback is an error whatever its class is called.
+    const level: Level = pyCauses && parsed.level === 'OTHER' ? 'ERROR' : parsed.level;
 
     let template = mask(message, extraMasks).replace(/\s+/g, ' ').trim().slice(0, 200);
     if (prefix) template = `${prefix}${template}`.slice(0, 200);
@@ -428,6 +572,7 @@ export async function cluster(
         (sig.hist ??= new Array<number>(HIST_BUCKETS).fill(0))[idx]++;
       }
     }
+    if (pyCauses) for (const c of pyCauses) addCause(sig, c);
     last = sig;
   }
 
@@ -460,6 +605,11 @@ export async function cluster(
     if (podMatch) {
       source = podMatch[1];
       raw = raw.slice(podMatch[0].length);
+    }
+    const ghaMatch = GHA_PREFIX.exec(raw);
+    if (ghaMatch) {
+      source ??= ghaMatch[1];
+      raw = raw.slice(ghaMatch[0].length);
     }
 
     if (jsonBuf) {
@@ -494,6 +644,7 @@ export async function cluster(
     const buf: { raw: string; source: string | undefined }[] = jsonBuf;
     for (const b of buf) handleRecord(b.raw, b.source);
   }
+  flushPending();
 
   let signatures = [...groups.values()];
   if (opts.fuzzy) signatures = mergeNear(signatures);

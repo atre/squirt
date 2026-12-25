@@ -65,6 +65,9 @@ class UsageError extends Error {}
 // kept only up to this cap — past it the buffer is dropped (never buffer the
 // firehose) and the warned digest ships as before.
 const PASSTHROUGH_MAX = 500;
+// Non-log passthrough only: total size cap, so one huge line (a minified response,
+// a base64 dump) or 500 long ones never reach the context unchanged.
+const PASSTHROUGH_MAX_CHARS = 8000;
 
 async function* tee(
   input: AsyncIterable<string | TaggedLine>,
@@ -106,7 +109,8 @@ async function main(): Promise<void> {
     const text = await readFile(logPath, 'utf8');
     const since = flags.since ?? '7d';
     const n = guardStats(text, Date.now() - parseDuration(since));
-    console.log(`${n.total} log dumps prevented (${since}) — ${n.rewritten} rewritten, ${n.blocked} blocked — via tally pre-bash`);
+    const older = n.unsplit > 0 ? ` (+${n.unsplit} older pre-bash events, kind unknown)` : '';
+    console.log(`${n.total} log dumps prevented (${since}) — ${n.rewritten} rewritten, ${n.blocked} blocked — via tally pre-bash${older}`);
     return;
   }
 
@@ -150,6 +154,30 @@ async function main(): Promise<void> {
       const result = await digest(tee(readLines(files, flags.merge), raw));
       if (raw.lines && result.warning?.includes('markdown table') && !flags.json && !flags.brief && !flags.show) {
         console.error('squirt: markdown table detected — passthrough');
+        const body = raw.lines.join('\n');
+        console.log(flags.format ? `\`\`\`text\n${body}\n\`\`\`` : body);
+        if (flags.failOn && shouldFail(result, parseLevel(flags.failOn))) process.exitCode = 1;
+        return;
+      }
+      // Non-log passthrough: text with no log features (no timestamp, no level, nothing
+      // folded) that barely compresses is a result table or a short note, not a log —
+      // its digest is larger than the input and masks the values that are the content.
+      // Only for the bare call: any digest-shaping flag means the caller wants a digest.
+      const shaped =
+        flags.json || flags.brief || flags.show !== undefined || flags.level !== undefined ||
+        flags.grep !== undefined || flags.tokens !== undefined || flags.mask.length > 0 ||
+        flags.fuzzy || flags.noSample || flags.wide || flags.decodeB64 || flags.merge ||
+        flags.top !== 20 || flags.sample !== 1 || flags.causes !== 1;
+      if (
+        raw.lines && !shaped && result.lines > 0 && !result.first && result.folded === 0 &&
+        result.signatures.every((s) => s.level === 'OTHER') &&
+        result.signatures.length / result.lines >= 0.8 &&
+        // every line is exactly one record: a decoded payload (LogResult) adds records
+        // without lines, and what it decoded to is the content worth digesting
+        result.signatures.reduce((n, s) => n + s.count, 0) === result.lines &&
+        raw.lines.reduce((n, l) => n + l.length + 1, 0) <= PASSTHROUGH_MAX_CHARS
+      ) {
+        console.error(`squirt: not log-shaped (${result.lines} lines, nothing to compress) — passthrough`);
         const body = raw.lines.join('\n');
         console.log(flags.format ? `\`\`\`text\n${body}\n\`\`\`` : body);
         if (flags.failOn && shouldFail(result, parseLevel(flags.failOn))) process.exitCode = 1;

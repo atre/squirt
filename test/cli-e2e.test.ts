@@ -79,7 +79,7 @@ test('e2e: guard-stats reads tally guard.log (TALLY_HOME override)', async () =>
     );
     const r = run(['guard-stats', '--since', '3650d'], '', { TALLY_HOME: tmp });
     assert.equal(r.status, 0);
-    assert.match(r.stdout, /^1 log dumps prevented \(3650d\) — 1 rewritten, 0 blocked — via tally pre-bash/);
+    assert.match(r.stdout, /^0 log dumps prevented \(3650d\) — 0 rewritten, 0 blocked — via tally pre-bash \(\+1 older pre-bash events, kind unknown\)\n$/);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

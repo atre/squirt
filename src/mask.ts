@@ -1,6 +1,6 @@
 // Order matters: uuid before hex, hex before number — earlier rules must
 // consume their pattern before a broader rule can eat parts of it.
-const RULES: Array<[RegExp, string]> = [
+const RULES: Array<[RegExp, string | ((match: string) => string)]> = [
   [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<uuid>'],
   [/\bhttps?:\/\/\S+/gi, '<url>'],
   [/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, '<email>'],
@@ -32,14 +32,17 @@ const RULES: Array<[RegExp, string]> = [
   // No \b: digit-to-letter is not a word boundary, and "250ms" must become "<n>ms".
   // Dotted runs (1.2.3, 3.14) collapse to a single <n>. Negative lookbehind stops
   // it re-chewing digits inside an already-placed placeholder (e.g. "<b64>").
-  [/(?<!<[a-z0-9]{0,10})\d+(\.\d+)*/g, '<n>'],
+  // First alternative: a diagnostic code — 1–2 uppercase letters + 2–4 digits as a
+  // whole word (W28, W3005, E501, TS2345, SC2086). The rule id is the content, so it
+  // stays literal; matching it here consumes its digits before the number branch can.
+  [/\b[A-Z]{1,2}\d{2,4}\b|(?<!<[a-z0-9]{0,10})\d+(\.\d+)*/g, (m) => (/^[A-Z]/.test(m) ? m : '<n>')],
 ];
 
 /** Mask variable parts of a line. `extra` rules (from `--mask`) run first and yield `<mask>`. */
 export function mask(line: string, extra: RegExp[] = []): string {
   let out = line;
   for (const re of extra) out = out.replace(re, '<mask>');
-  for (const [re, token] of RULES) out = out.replace(re, token);
+  for (const [re, token] of RULES) out = typeof token === 'string' ? out.replace(re, token) : out.replace(re, token);
   return out;
 }
 

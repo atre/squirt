@@ -3,20 +3,27 @@ export interface GuardStats {
   total: number;
   rewritten: number;
   blocked: number;
+  /** Bare `pre-bash` events — written before tally split the rule name, so log dumps and `sed -i` fixes cannot be told apart. Not part of `total`. */
+  unsplit: number;
 }
 
 /**
  * Count tally guard.log lines at or after `sinceMs`. Line shape:
- * `<ISO ts> <hook> <blocked|rewritten>`; only `pre-bash` lines count —
- * that hook owns the log-dump rewrite (squirt's own guard retired 2026-08-23).
+ * `<ISO ts> <hook> <blocked|rewritten>`; only `pre-bash/squirt` lines count as
+ * log dumps. A bare `pre-bash` line is tally's old shared name for the log-dump
+ * rewrite, the `sed -i` fix and the `curl | sh` block alike — counted apart as `unsplit`.
  */
 export function guardStats(logText: string, sinceMs: number): GuardStats {
-  const stats: GuardStats = { total: 0, rewritten: 0, blocked: 0 };
+  const stats: GuardStats = { total: 0, rewritten: 0, blocked: 0, unsplit: 0 };
   for (const line of logText.split('\n')) {
     const [ts, hook, kind] = line.split(' ');
-    if (!ts || hook !== 'pre-bash') continue;
+    if (!ts || (hook !== 'pre-bash/squirt' && hook !== 'pre-bash')) continue;
     const t = Date.parse(ts);
     if (Number.isNaN(t) || t < sinceMs) continue;
+    if (hook === 'pre-bash') {
+      stats.unsplit++;
+      continue;
+    }
     stats.total++;
     if (kind === 'rewritten') stats.rewritten++;
     else stats.blocked++;

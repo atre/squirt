@@ -260,9 +260,16 @@ test('--fuzzy merges near-duplicate templates (same level, ≤2 tokens differ)',
 });
 
 test('caps huge single lines before masking', async () => {
-  const start = performance.now();
-  const result = await cluster([`ERROR ${'A'.repeat(200_000)}`]);
-  assert.ok(performance.now() - start < 200);
+  // Best of three: the budget guards regex linearity (uncapped, this input takes
+  // seconds), not scheduling — one run on a loaded machine spikes past 200 ms.
+  let best = Infinity;
+  let result = await cluster([`ERROR ${'A'.repeat(200_000)}`]);
+  for (let i = 0; i < 3; i++) {
+    const start = performance.now();
+    result = await cluster([`ERROR ${'A'.repeat(200_000)}`]);
+    best = Math.min(best, performance.now() - start);
+  }
+  assert.ok(best < 200, `best of three took ${best.toFixed(0)} ms`);
   assert.ok(result.signatures[0].template.length <= 200);
 });
 

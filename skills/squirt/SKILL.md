@@ -50,7 +50,10 @@ Triage flow:
 - `#a3f1` is a stable id (same input → same id) — pass it to `--show` to drill in.
 - Sparkline = 10 time buckets over the whole input; a spike at the right end
   means "started recently", flat means "always there".
-- `[pod-name]` before a sample = which pod (kubectl `--prefix`) or file (`--merge`) it first came from.
+- `[pod-name]` before a sample = which pod (kubectl `--prefix`), GitHub Actions job (`gh run view --log`) or file (`--merge`) it first came from.
+- Codes like `W3005` / `E501` / `TS2345` stay literal — one signature per rule id.
+- Raw input instead of a digest, with `squirt: … — passthrough` on stderr, is deliberate: the input was a
+  markdown table, or plain text with no timestamps or levels that does not compress (≤ 500 lines, ≤ 8,000 characters). Read it as is.
 - Add ad-hoc masking with `--mask '<re>'` when a variable slips through and splits one signature into many.
   `--fuzzy` merges near-duplicate templates (same level, ≤2 tokens differ) as a broader net.
 
